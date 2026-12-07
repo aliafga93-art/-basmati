@@ -24,16 +24,19 @@ export const DEFAULT_3_PUNCH_RULES: Rules = {
   }
 };
 
-export const ATTENDANCE_RULES: Rules = DEFAULT_3_PUNCH_RULES;
+// Default rule is 5 punches as confirmed by user in Phase 1
+export const ATTENDANCE_RULES: Rules = DEFAULT_5_PUNCH_RULES;
 
+// iOS 18 Navy & Turquoise System Colors
 export const COLORS = {
-  primary: '#09090b',    // Zinc 900
-  secondary: '#71717a',  // Zinc 500
-  accent: '#18181b',     // Zinc 900
-  success: '#059669',    // Emerald 600
-  danger: '#e11d48',     // Rose 600
-  warning: '#d97706',    // Amber 600
-  info: '#0284c7',       // Sky 600
-  surface: '#ffffff',
-  bg: '#fafafa'
+  navyDark: '#080c16',
+  navySurface: '#0f172a',
+  navyCard: '#131e36',
+  cyanAccent: '#06b6d4',
+  tealAccent: '#14b8a6',
+  success: '#10b981',
+  warning: '#f59e0b',
+  danger: '#ef4444',
+  textPrimary: '#f8fafc',
+  textSecondary: '#94a3b8'
 };

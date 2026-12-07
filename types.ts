@@ -15,7 +15,7 @@ export interface ShiftReport {
   missing_periods?: string[];
   is_previous_shift?: boolean;       // هل هي بصمة خروج لنوبة سابقة من الشهر السابق؟
   previous_shift_label?: string;     // "بصمة خروج لنوبة سابقة"
-  exit_date_str?: string;            // تاريخ تسجيل بصمة الخروج (مثلاً 01/08)
+  exit_date_str?: string;            // تاريخ تسجيل بصمة الخروج (مثلاً 2025-08-01)
 }
 
 export interface EmployeeSummary {
@@ -30,7 +30,7 @@ export interface EmployeeSummary {
   totalPeriodDays: number;       // إجمالي أيام الفترة المدققة
   missingShiftsCount: number;    // عدد النوبات الناقصة للشهر المدقق
   completedShiftsCount: number;  // عدد النوبات المكتملة للشهر المدقق
-  auditedMonthLabel?: string;    // اسم أو رقم الشهر المدقق (مثلاً: شهر 8 / أغسطس)
+  auditedMonthLabel?: string;    // اسم أو رقم الشهر المدقق (مثلاً: الشهر 8)
 }
 
 export interface TimePeriod {
@@ -47,4 +47,12 @@ export interface Rules {
   TIME_PERIODS: {
     [key: string]: TimePeriod;
   };
+}
+
+export interface ImportedDataset {
+  id: string;
+  fileName: string;
+  importedAt: string;
+  rawRows: any[];
+  isSample?: boolean;
 }

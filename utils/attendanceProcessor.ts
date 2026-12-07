@@ -12,30 +12,36 @@ export const classifyPunch = (
   isFirst: boolean,
   isLast: boolean,
   shiftStartDate: Date,
-  rules: Rules
+  rules: Rules,
+  isPreviousShiftContext: boolean = false
 ): string | null => {
   const t = getTimeInMinutes(punchDate);
   const periods = rules.TIME_PERIODS;
-  const isNextDay = punchDate.getDate() !== shiftStartDate.getDate();
+  const isNextDay =
+    punchDate.toLocaleDateString('en-CA') !== shiftStartDate.toLocaleDateString('en-CA');
 
   // Mode: 3 Punches (أمر تقليل البصمات إلى 3)
   if (rules.PUNCH_MODE === '3_punches') {
-    // 1. بصمة الانصراف / الخروج
-    if (periods["بصمة انصراف"] || periods["بصمة خروج"]) {
-      const exitConfig = periods["بصمة انصراف"] || periods["بصمة خروج"];
-      const exitStart = getRuleMinutes(exitConfig.start);
-      const exitEnd = getRuleMinutes(exitConfig.end);
-      if (isLast && (isNextDay || (t >= exitStart && t <= exitEnd) || t >= 840)) { // 14:00+
-        return Object.keys(periods).find(k => k.includes('انصراف') || k.includes('خروج')) || "بصمة انصراف";
-      }
-    }
-
-    // 2. دخول صباحي
-    if (periods["دخول صباحي"]) {
+    // 1. دخول صباحي (أولوية عند بداية النوبة في نفس اليوم ما لم تكن بصمة خروج لنوبة سابقة)
+    if (periods["دخول صباحي"] && !isPreviousShiftContext) {
       const mornStart = getRuleMinutes(periods["دخول صباحي"].start);
       const mornEnd = getRuleMinutes(periods["دخول صباحي"].end);
       if (isFirst && !isNextDay && t >= (mornStart - 60) && t <= mornEnd) {
         return "دخول صباحي";
+      }
+    }
+
+    // 2. بصمة الانصراف / الخروج
+    if (periods["بصمة انصراف"] || periods["بصمة خروج"]) {
+      const exitConfig = periods["بصمة انصراف"] || periods["بصمة خروج"];
+      const exitStart = getRuleMinutes(exitConfig.start);
+      const exitEnd = getRuleMinutes(exitConfig.end);
+      if (
+        isLast &&
+        (isNextDay || isPreviousShiftContext || !isFirst) &&
+        (isNextDay || (t >= exitStart && t <= exitEnd) || t >= 840)
+      ) {
+        return Object.keys(periods).find(k => k.includes('انصراف') || k.includes('خروج')) || "بصمة انصراف";
       }
     }
 
@@ -50,25 +56,32 @@ export const classifyPunch = (
     }
 
     // Fallback classification based on timing
-    if (t < 660) return "دخول صباحي";
+    if (t < 660 && !isPreviousShiftContext && !isNextDay) return "دخول صباحي";
     if (t >= 660 && t < 900) return periods["إثبات التواجد"] ? "إثبات التواجد" : "بصمة وسطية";
     return periods["بصمة انصراف"] ? "بصمة انصراف" : "بصمة خروج";
   }
 
   // Mode: 5 Punches (الاعتيادي 5 بصمات)
-  if (periods["بصمة خروج"]) {
-    const exitStart = getRuleMinutes(periods["بصمة خروج"].start);
-    const exitEnd = getRuleMinutes(periods["بصمة خروج"].end);
-    if (isLast && (isNextDay || t >= exitStart) && t <= exitEnd) {
-      return "بصمة خروج";
-    }
-  }
-
-  if (periods["دخول صباحي"]) {
+  // 1. دخول صباحي أولاً لأي بصمة أولى في نفس اليوم (ما لم تكن نوبة سابقة معفاة)
+  if (periods["دخول صباحي"] && !isPreviousShiftContext) {
     const mornStart = getRuleMinutes(periods["دخول صباحي"].start);
     const mornEnd = getRuleMinutes(periods["دخول صباحي"].end);
     if (isFirst && !isNextDay && t >= mornStart && t <= mornEnd) {
       return "دخول صباحي";
+    }
+  }
+
+  // 2. بصمة خروج: فقط لآخر بصمة عندما تكون في اليوم التالي، أو ليست البصمة الأولى، أو في سياق نوبة سابقة معفاة
+  if (periods["بصمة خروج"]) {
+    const exitStart = getRuleMinutes(periods["بصمة خروج"].start);
+    const exitEnd = getRuleMinutes(periods["بصمة خروج"].end);
+    if (
+      isLast &&
+      (isNextDay || !isFirst || isPreviousShiftContext) &&
+      (isNextDay || t >= exitStart) &&
+      t <= exitEnd
+    ) {
+      return "بصمة خروج";
     }
   }
 
@@ -94,8 +107,8 @@ export const classifyPunch = (
     if (t >= eveStart && t <= eveEnd) return "بصمة مسائية";
   }
 
-  // Fallback for morning exit on next day
-  if (isLast && (isNextDay || t <= 600)) {
+  // Fallback for morning exit on next day or previous shift exit
+  if (isLast && (isNextDay || !isFirst || isPreviousShiftContext) && t <= 600) {
     return "بصمة خروج";
   }
 
@@ -111,6 +124,41 @@ const getVal = (row: any, keys: string[]) => {
     );
     if (foundKey) return row[foundKey];
   }
+  return null;
+};
+
+export const validateAttendanceData = (rawData: any[]): string | null => {
+  if (!rawData || rawData.length === 0) {
+    return 'الملف فارغ أو لا يحتوي على صفوف بيانات.';
+  }
+
+  const sampleRow = rawData.find(r => r && typeof r === 'object' && Object.keys(r).length > 0);
+  if (!sampleRow) {
+    return 'لم يتم العثور على أعمدة بيانات صالحة داخل الملف.';
+  }
+
+  const keys = Object.keys(sampleRow);
+  const matchKey = (candidates: string[]) =>
+    keys.some(rk =>
+      candidates.some(
+        k =>
+          rk.replace(/[-_ ]/g, '').toLowerCase() === k.replace(/[-_ ]/g, '').toLowerCase() ||
+          rk.toLowerCase().includes(k.toLowerCase())
+      )
+    );
+
+  const hasId = matchKey(['ACNo', 'AC-No', 'EnrollID', 'No', 'رقم', 'معرف', 'ID']);
+  const hasDate = matchKey(['Date', 'التاريخ', 'تاريخ']);
+  const hasTime = matchKey(['Time', 'الوقت', 'وقت']);
+
+  if (!hasId || !hasDate || !hasTime) {
+    const missingCols: string[] = [];
+    if (!hasId) missingCols.push('رقم الموظف (ACNo / ID)');
+    if (!hasDate) missingCols.push('التاريخ (Date)');
+    if (!hasTime) missingCols.push('الوقت (Time)');
+    return `تعذر التعرف على الأعمدة الأساسية التالية: ${missingCols.join('، ')}.`;
+  }
+
   return null;
 };
 
@@ -135,7 +183,25 @@ export const processExcelData = (rawData: any[], rules: Rules): EmployeeSummary[
 
     let dt: Date;
     if (typeof dateVal === 'number') {
-      dt = new Date((dateVal - 25569) * 86400 * 1000);
+      // Excel serial date to JS Date
+      const utcDays = Math.floor(dateVal - 25569);
+      const utcValue = utcDays * 86400;
+      const dateInfo = new Date(utcValue * 1000);
+      dt = new Date(dateInfo.getFullYear(), dateInfo.getMonth(), dateInfo.getDate());
+    } else if (dateVal instanceof Date) {
+      dt = new Date(dateVal);
+    } else if (typeof dateVal === 'string') {
+      const cleanDate = dateVal.trim();
+      // Match DD/MM/YYYY or DD-MM-YYYY
+      const dmyMatch = cleanDate.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+      if (dmyMatch) {
+        const day = parseInt(dmyMatch[1], 10);
+        const month = parseInt(dmyMatch[2], 10) - 1;
+        const year = parseInt(dmyMatch[3], 10);
+        dt = new Date(year, month, day);
+      } else {
+        dt = new Date(cleanDate);
+      }
     } else {
       dt = new Date(dateVal);
     }
@@ -189,6 +255,8 @@ export const processExcelData = (rawData: any[], rules: Rules): EmployeeSummary[
     });
   });
 
+  const sortedTargetDates = Array.from(targetMonthDates).sort();
+  const firstAuditDate = sortedTargetDates.length > 0 ? sortedTargetDates[0] : '';
   const totalPeriodDays = Math.max(1, targetMonthDates.size);
   const expectedPeriodNames = Object.keys(rules.TIME_PERIODS);
   const allSummaries: EmployeeSummary[] = [];
@@ -224,12 +292,60 @@ export const processExcelData = (rawData: any[], rules: Rules): EmployeeSummary[
     if (sortedPunches.length > 0) {
       let currentShift: Date[] = [sortedPunches[0]];
       for (let i = 1; i < sortedPunches.length; i++) {
-        const diffHours = (sortedPunches[i].getTime() - sortedPunches[i-1].getTime()) / (1000 * 3600);
-        if (diffHours > rules.MAX_HOURS_BETWEEN_PUNCHES) {
+        const prevP = sortedPunches[i - 1];
+        const currP = sortedPunches[i];
+        const diffHours = (currP.getTime() - prevP.getTime()) / (1000 * 3600);
+
+        const shiftStartDayStr = currentShift[0].toLocaleDateString('en-CA');
+        const prevDayStr = prevP.toLocaleDateString('en-CA');
+        const currDayStr = currP.toLocaleDateString('en-CA');
+
+        const prevMins = prevP.getHours() * 60 + prevP.getMinutes();
+        const currMins = currP.getHours() * 60 + currP.getMinutes();
+        const isPrevMorningWindow = prevMins >= 300 && prevMins <= 630; // 05:00 إلى 10:30 صباحاً
+        const isCurrMorningWindow = currMins >= 300 && currMins <= 630;
+
+        // الحالة 1: انتهت النوبة ببصمة خروج صباحية في يوم تالٍ ليوم بداية النوبة، ثم جاءت بصمة جديدة بعد 4+ ساعات
+        const isAfterPreviousDayExit =
+          isPrevMorningWindow &&
+          prevDayStr !== shiftStartDayStr &&
+          diffHours >= 4;
+
+        // الحالة 2: نوبة ليلية في أول يوم بالشهر (بصمة ليلية فجرية + خروج صباحي في نفس اليوم) ثم نوبة جديدة بعد 4+ ساعات
+        const isAfterDayOneNightExit =
+          isPrevMorningWindow &&
+          currentShift.length >= 2 &&
+          (currentShift[0].getHours() * 60 + currentShift[0].getMinutes()) < 300 &&
+          diffHours >= 4;
+
+        // الحالة 3: بصمة صباحية مفردة في اليوم الأول (خروج يتيم) أو بصمة دخول يتيمة أعقبها في اليوم التالي دوام كامل
+        const nextP = sortedPunches[i + 1];
+        const nextIsSameDayAsCurr = Boolean(
+          nextP &&
+          nextP.toLocaleDateString('en-CA') === currDayStr &&
+          (nextP.getTime() - currP.getTime()) / (1000 * 3600) <= 14
+        );
+        const prevMonthKey = `${prevP.getFullYear()}-${String(prevP.getMonth() + 1).padStart(2, '0')}`;
+        const isStandaloneMorningFollowedByNextDayShift =
+          isPrevMorningWindow &&
+          currentShift.length === 1 &&
+          currDayStr !== prevDayStr &&
+          diffHours >= 18 &&
+          (
+            (prevP.getDate() === 1 && Boolean(targetMonthKey && prevMonthKey === targetMonthKey)) ||
+            (isCurrMorningWindow && nextIsSameDayAsCurr)
+          );
+
+        if (
+          diffHours > rules.MAX_HOURS_BETWEEN_PUNCHES ||
+          isAfterPreviousDayExit ||
+          isAfterDayOneNightExit ||
+          isStandaloneMorningFollowedByNextDayShift
+        ) {
           shiftsData.push(currentShift);
           currentShift = [];
         }
-        currentShift.push(sortedPunches[i]);
+        currentShift.push(currP);
       }
       if (currentShift.length > 0) shiftsData.push(currentShift);
     }
@@ -239,18 +355,34 @@ export const processExcelData = (rawData: any[], rules: Rules): EmployeeSummary[
       const shiftEnd = punchDates[punchDates.length - 1];
       const startDateStr = shiftStart.toLocaleDateString('en-CA');
       const startMonthKey = `${shiftStart.getFullYear()}-${String(shiftStart.getMonth() + 1).padStart(2, '0')}`;
-      const endMonthKey = `${shiftEnd.getFullYear()}-${String(shiftEnd.getMonth() + 1).padStart(2, '0')}`;
       const exitDateStr = shiftEnd.toLocaleDateString('en-CA');
 
-      // Check if this shift is a previous month exit punch:
-      // Case 1: Shift started in a previous month (e.g. 2025-07-31) and ends on Day 1 or 2 of target month (2025-08-01)
-      // Case 2: Shift is dated before targetMonthKey
-      // Case 3: Shift starts on day 1 of target month, but only has early morning/exit punches (e.g. before 10:00 AM) and only 1 or 2 punches without morning entry
-      const isPriorMonth = targetMonthKey && startMonthKey < targetMonthKey;
-      const isDayOneOrphanExit = targetMonthKey && startMonthKey === targetMonthKey && shiftStart.getDate() === 1 && 
-        punchDates.length <= 2 && shiftEnd.getHours() <= 10 && shiftStart.getHours() >= 5;
+      // حساب دقائق وقت البداية ووقت النهاية بالدقائق للتحقق الدقيق
+      const startMinutes = shiftStart.getHours() * 60 + shiftStart.getMinutes();
+      const endMinutes = shiftEnd.getHours() * 60 + shiftEnd.getMinutes();
+      const exitRuleEnd = rules.TIME_PERIODS["بصمة خروج"]
+        ? getRuleMinutes(rules.TIME_PERIODS["بصمة خروج"].end)
+        : 600;
+      const maxExemptExitMinutes = Math.max(600, exitRuleEnd);
 
-      const isPreviousMonthShift = Boolean(isPriorMonth || isDayOneOrphanExit);
+      // الحالة 1: نوبة بدأت في شهر سابق (مثلاً 31/07) وبصمة خروجها في الشهر الحالي (مثلاً 01/08).
+      const isStartedInPriorMonth = Boolean(targetMonthKey && startMonthKey < targetMonthKey);
+
+      // الحالة 2: بصمات اليوم الأول من الشهر (01) التابعة لنوبة سابقة:
+      // - خروج يتيم في اليوم الأول (1 أو 2 بصمات من 05:00 حتى 10:00)
+      // - أو نوبة ليلية من الشهر السابق (بصمة ليلية فجرية قبل 04:00 + بصمة خروج صباحية حتى 10:00)
+      const isDayOneOfMonth = shiftStart.getDate() === 1;
+      const isDayOneOrphanExit = Boolean(
+        targetMonthKey &&
+        startMonthKey === targetMonthKey &&
+        isDayOneOfMonth &&
+        punchDates.length >= 1 &&
+        punchDates.length <= 2 &&
+        (startMinutes >= 300 || startMinutes <= 240) &&
+        endMinutes <= maxExemptExitMinutes
+      );
+
+      const isPreviousMonthShift = Boolean(isStartedInPriorMonth || isDayOneOrphanExit);
 
       const details: PunchDetail[] = [];
       const processedPeriods = new Set<string>();
@@ -258,7 +390,8 @@ export const processExcelData = (rawData: any[], rules: Rules): EmployeeSummary[
       punchDates.forEach((p, idx) => {
         const isFirst = idx === 0;
         const isLast = idx === punchDates.length - 1;
-        const periodType = classifyPunch(p, isFirst, isLast, shiftStart, rules) || "غير مصنفة";
+        const periodType =
+          classifyPunch(p, isFirst, isLast, shiftStart, rules, isPreviousMonthShift) || "غير مصنفة";
         
         let isDuplicate = processedPeriods.has(periodType) && periodType !== "غير مصنفة";
         if (periodType === "بصمة خروج" || periodType === "بصمة انصراف") isDuplicate = false;
